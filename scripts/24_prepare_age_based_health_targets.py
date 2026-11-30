@@ -6,14 +6,14 @@ import pandas as pd
 # 1. BEÁLLÍTÁSOK
 # ============================================================
 
-HEALTH_LONG_CSV = Path(
-    "../outputs/agent_attribute_generation/health_status_assignment/"
-    "121_health_status_hier_long.csv"
+ROOT = Path(__file__).resolve().parent.parent
+
+OUTPUT_FOLDER = ROOT / (
+    "outputs/agent_attribute_generation/"
+    "health_status_assignment"
 )
 
-OUTPUT_FOLDER = Path(
-    "../outputs/agent_attribute_generation/health_status_assignment"
-)
+HEALTH_LONG_CSV = OUTPUT_FOLDER / "121_health_status_hier_long.csv"
 
 AGE_BASED_HEALTH_TARGETS_CSV = OUTPUT_FOLDER / "127_age_based_health_targets.csv"
 AGE_BASED_HEALTH_TARGET_SUMMARY_CSV = OUTPUT_FOLDER / "128_age_based_health_target_summary.csv"
@@ -76,6 +76,76 @@ def create_clean_age_based_targets(health_long: pd.DataFrame) -> pd.DataFrame:
 
     return grouped
 
+def validate_age_based_targets(age_based_targets: pd.DataFrame) -> None:
+    expected_questions = {
+        "disability_or_severe_limitation",
+        "chronic_disease",
+        "limitation_level",
+    }
+
+    actual_questions = set(
+        age_based_targets["health_question"].unique()
+    )
+
+    if actual_questions != expected_questions:
+        raise ValueError(
+            f"Unexpected health questions: {actual_questions}"
+        )
+
+    group_columns = [
+        "county_name",
+        "settlement_type",
+        "health_age_group",
+        "health_question",
+        "health_response_category",
+    ]
+
+    if age_based_targets.duplicated(group_columns).any():
+        raise ValueError("Duplicate age-based health target cells!")
+
+    if (age_based_targets["target_count"] < 0).any():
+        raise ValueError("Negative health target detected!")
+
+    totals = (
+        age_based_targets
+        .groupby("health_question")["target_count"]
+        .sum()
+    )
+
+    print("\nHEALTH AGE TARGET VALIDATION")
+
+    for question in sorted(expected_questions):
+        actual = int(totals.get(question, 0))
+
+        print(f"{question}: {actual:,}")
+
+        if actual != BASE_POPULATION_AGE_5PLUS_EXPECTED:
+            raise ValueError(
+                f"Population mismatch: {question}, "
+                f"expected={BASE_POPULATION_AGE_5PLUS_EXPECTED:,}, "
+                f"actual={actual:,}"
+            )
+
+    # Minden korcsoport és területi egység ugyanazt
+    # a népességet képviselje mindhárom kérdésnél.
+    cell_totals = (
+        age_based_targets.groupby(
+            ["county_name", "settlement_type", "health_age_group",
+             "health_question"],
+            dropna=False,
+        )["target_count"].sum().unstack(
+            "health_question", fill_value=0
+        )
+    )
+
+    if not (
+        cell_totals.nunique(axis=1) == 1
+    ).all():
+        raise ValueError(
+            "Health question populations differ within age cells!"
+        )
+
+    print("All age-based health targets validated.")
 
 def create_summary(age_based_targets: pd.DataFrame) -> pd.DataFrame:
     rows = []
@@ -170,7 +240,13 @@ def write_cleaning_notes() -> None:
         },
         {
             "order": 6,
-            "note": "A sex, education és economic_activity dimenziókat első körben validációra használjuk, nem egyszerre kényszerített assignment targetként."
+            "note": (
+                "A 127-es célértékek kizárólag az életkori bontásból "
+                "származnak. A nem, végzettség és gazdasági aktivitás "
+                "szerinti KSH-eloszlások a 121-es long táblában "
+                "megmaradnak, és a későbbi többdimenziós "
+                "hozzárendeléshez is felhasználhatók."
+            ),
         },
         {
             "order": 7,
@@ -202,6 +278,7 @@ def run_age_based_health_target_preparation() -> None:
     age_based_targets = create_clean_age_based_targets(
         health_long=health_long
     )
+    validate_age_based_targets(age_based_targets)
 
     print("Summary készítése...")
     summary = create_summary(

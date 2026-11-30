@@ -12,8 +12,10 @@ import pandas as pd
 # 1. BEÁLLÍTÁSOK
 # ============================================================
 
+# Hierarchikus kor- és nemkiosztás.
+# A 10-es flat kalibrációt kihagyjuk.
 AGE_CALIBRATED_AGENTS_CSV = Path(
-    "../outputs/household_generation/43_generated_agents_with_exact_age_sex_age_calibrated.csv"
+    "../outputs/household_generation/49_agents_hier_age_rebalanced.csv"
 )
 
 ACTIVITY_EDUCATION_HIER_XLSX = Path(

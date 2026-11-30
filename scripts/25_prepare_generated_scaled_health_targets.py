@@ -10,18 +10,21 @@ import pandas as pd
 # 1. BEÁLLÍTÁSOK
 # ============================================================
 
-CURRENT_AGENTS_CSV = Path(
-    "../outputs/agent_attribute_generation/school_attendance_assignment/"
+ROOT = Path(__file__).resolve().parent.parent
+
+CURRENT_AGENTS_CSV = ROOT / (
+    "outputs/agent_attribute_generation/"
+    "school_attendance_assignment/"
     "116_agents_with_school_attendance.csv"
 )
 
-ORIGINAL_AGE_BASED_HEALTH_TARGETS_CSV = Path(
-    "../outputs/agent_attribute_generation/health_status_assignment/"
-    "127_age_based_health_targets.csv"
+OUTPUT_FOLDER = ROOT / (
+    "outputs/agent_attribute_generation/"
+    "health_status_assignment"
 )
 
-OUTPUT_FOLDER = Path(
-    "../outputs/agent_attribute_generation/health_status_assignment"
+ORIGINAL_AGE_BASED_HEALTH_TARGETS_CSV = (
+    OUTPUT_FOLDER / "127_age_based_health_targets.csv"
 )
 
 SCALED_HEALTH_TARGETS_CSV = OUTPUT_FOLDER / "137_generated_scaled_age_based_health_targets.csv"
@@ -543,6 +546,46 @@ def run_generated_scaled_health_target_preparation() -> None:
         original_targets=original_targets,
         candidate_counts_by_demo_key=current_counts["candidate_counts_by_demo_key"],
     )
+
+    expected_totals = current_counts["candidate_counts_by_demo_key"]
+
+    actual_totals = (
+        scaled_targets.groupby(
+            [
+                "health_question",
+                "county_name",
+                "settlement_type",
+                "health_age_group",
+            ],
+            dropna=False,
+        )["target_count"]
+        .sum()
+    )
+
+    questions = sorted(
+        scaled_targets["health_question"].unique()
+    )
+
+    for question in questions:
+        for demo_key, expected in expected_totals.items():
+            county, settlement_type, age_group = demo_key
+
+            key = (
+                question,
+                county,
+                settlement_type,
+                age_group,
+            )
+
+            actual = int(actual_totals.get(key, 0))
+
+            if actual != expected:
+                raise ValueError(
+                    f"Health target mismatch: {key}, "
+                    f"expected={expected}, actual={actual}"
+                )
+
+    print("All scaled health target cells validated.")
 
     print("Summary készítése...")
     summary = create_summary(

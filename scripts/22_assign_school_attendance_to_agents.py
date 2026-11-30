@@ -12,17 +12,22 @@ import pandas as pd
 # 1. BEÁLLÍTÁSOK
 # ============================================================
 
-CURRENT_AGENTS_CSV = Path(
-    "../outputs/agent_attribute_generation/domestic_workplace_assignment/"
-    "99_agents_with_domestic_workplaces_no_na_placeholders.csv"
+ROOT = Path(__file__).resolve().parent.parent
+
+CURRENT_AGENTS_CSV = ROOT / (
+    "outputs/agent_attribute_generation/"
+    "elderly_age_rebalancing/"
+    "99b_agents_with_elderly_age_rebalanced.csv"
 )
 
-SCHOOL_ATTENDANCE_XLSX = Path(
-    "../data/raw_hier_tables/hier_iskolaba_jaro_nepesseg.xlsx"
+SCHOOL_ATTENDANCE_XLSX = ROOT / (
+    "data/raw_hier_tables/"
+    "hier_iskolaba_jaro_nepesseg.xlsx"
 )
 
-OUTPUT_FOLDER = Path(
-    "../outputs/agent_attribute_generation/school_attendance_assignment"
+OUTPUT_FOLDER = ROOT / (
+    "outputs/agent_attribute_generation/"
+    "school_attendance_assignment"
 )
 
 SCHOOL_ATTENDANCE_LONG_CSV = OUTPUT_FOLDER / "114_school_attendance_hier_long.csv"
@@ -262,6 +267,7 @@ def load_school_attendance_table_to_long(school_attendance_xlsx: Path) -> pd.Dat
     data_rows[1] = data_rows[1].ffill()
 
     long_rows = []
+    suppressed_cells = []
 
     for row_index, row in data_rows.iterrows():
         sex = normalize_sex_label(row[0])
@@ -274,7 +280,19 @@ def load_school_attendance_table_to_long(school_attendance_xlsx: Path) -> pd.Dat
         for _, geography_row in geography.iterrows():
             value_column_index = geography_row["value_column_index"]
 
-            count = convert_count_to_integer(row[value_column_index])
+            raw_value = row[value_column_index]
+
+            if normalize_text(raw_value) in {"…", "..."}:
+                suppressed_cells.append((
+                    geography_row["county_name"],
+                    geography_row["settlement_type"],
+                    sex,
+                    age_group,
+                    schooling_type
+                ))
+                continue
+
+            count = convert_count_to_integer(raw_value)
 
             if count == 0:
                 continue
@@ -287,6 +305,20 @@ def load_school_attendance_table_to_long(school_attendance_xlsx: Path) -> pd.Dat
                 "schooling_type": schooling_type,
                 "school_attendance_target_count": count,
             })
+
+    if suppressed_cells:
+        print(
+            f"WARNING: {len(suppressed_cells):,} "
+            "suppressed KSH cells detected."
+        )
+        for cell in suppressed_cells[:20]:
+            print("  ", cell)
+
+        raise ValueError(
+            "A hierarchikus KSH-tábla elnyomott "
+            "értékeket tartalmaz. Ezeket nem szabad "
+            "automatikusan nullának venni."
+        )
 
     long_df = pd.DataFrame(long_rows)
 
@@ -509,192 +541,228 @@ def score_fallback_candidate(
     return score
 
 
+
 def select_fallback_school_agent_rows(
     current_agents_csv: Path,
     already_selected_rows: set[int],
     fallback_type_targets: list[dict],
 ) -> dict:
     """
-    Gyors fallback kijelölés.
+    Korlátozott iskolai fallback.
 
-    Az előző verzió minden fallback célhoz újraolvasta a teljes agentfájlt.
-    Ez 268 fallbacknél nagyon lassú lett volna.
+    Csak azonos korcsoportból választunk.
+    A 10-14 éves célértékhez kizárólag 10-14 éves
+    ágens rendelhető.
 
-    Ez a verzió egyszer olvassa végig a fájlt, és a nem kiválasztott,
-    6+ éves agenteket fallback queue-kba gyűjti.
+    Egy ágens legfeljebb egyszer választható ki.
 
-    Prioritási sorrend:
-    1. ugyanaz county × settlement_type × sex × age_group
-    2. ugyanaz county × settlement_type × age_group
-    3. ugyanaz county × age_group
-    4. ugyanaz age_group
-    5. bármely 6+ agent
+    Prioritás:
+    1. Azonos county + sex
+    2. Azonos county + settlement_type
+    3. Azonos county
+    4. Azonos sex
+    5. Azonos age_group
+
+    A teljes népességet nem tároljuk memóriában.
     """
 
-    if len(fallback_type_targets) == 0:
-        return {
-            "fallback_selected_rows": {},
-            "fallback_assigned_count": 0,
-        }
+    from collections import Counter
 
-    already_selected_rows = set(already_selected_rows)
+    result = {
+        "fallback_selected_rows": {},
+        "fallback_assigned_count": 0,
+        "fallback_methods": {},
+    }
 
-    candidates_by_exact_demo = defaultdict(deque)
-    candidates_by_county_type_age = defaultdict(deque)
-    candidates_by_county_age = defaultdict(deque)
-    candidates_by_age = defaultdict(deque)
-    any_candidate_rows = deque()
+    if not fallback_type_targets:
+        print("Nincs szükség iskolai fallbackre.")
+        return result
 
-    total_rows_seen = 0
-    fallback_candidate_count = 0
+    target_ages = {
+        target["target_demo_key"][3]
+        for target in fallback_type_targets
+    }
 
-    print(
-        f"Gyors fallback candidate pool építése "
-        f"{len(fallback_type_targets):,} fallback célhoz..."
-    )
+    print("\nFallback célkorcsoportok:", target_ages)
 
-    with current_agents_csv.open("r", encoding="utf-8-sig", newline="") as input_file:
-        reader = csv.DictReader(input_file)
-
-        for row_number, row in enumerate(reader, start=1):
-            if MAX_ROWS_TO_PROCESS is not None and total_rows_seen >= MAX_ROWS_TO_PROCESS:
-                break
-
-            if row_number in already_selected_rows:
-                total_rows_seen += 1
-                continue
-
-            exact_age = convert_count_to_integer(row["exact_age"])
-
-            if exact_age < 6:
-                total_rows_seen += 1
-                continue
-
-            demo_key = make_agent_demo_key(row)
-
-            county_name, settlement_type, sex, age_group = demo_key
-
-            candidates_by_exact_demo[demo_key].append(row_number)
-            candidates_by_county_type_age[
-                (
-                    county_name,
-                    settlement_type,
-                    age_group,
-                )
-            ].append(row_number)
-            candidates_by_county_age[
-                (
-                    county_name,
-                    age_group,
-                )
-            ].append(row_number)
-            candidates_by_age[age_group].append(row_number)
-            any_candidate_rows.append(row_number)
-
-            fallback_candidate_count += 1
-            total_rows_seen += 1
-
-            if total_rows_seen % 1_000_000 == 0:
-                print(f"Fallback candidate pool pass: {total_rows_seen:,} agent")
-
-    print(f"Fallback candidate pool kész. Candidate-ek: {fallback_candidate_count:,}")
-
-    used_rows = set(already_selected_rows)
-    fallback_selected_rows = {}
-
-    def pop_first_unused(candidate_queue: deque) -> int | None:
-        while len(candidate_queue) > 0:
-            candidate_row_number = candidate_queue.popleft()
-
-            if candidate_row_number not in used_rows:
-                return candidate_row_number
-
-        return None
-
-    for fallback_index, fallback_target in enumerate(fallback_type_targets, start=1):
-        target_demo_key = fallback_target["target_demo_key"]
-        schooling_type = fallback_target["schooling_type"]
-
-        target_county, target_type, target_sex, target_age_group = target_demo_key
-
-        selected_row_number = None
-        method = None
-
-        # 1. Exact demo key.
-        selected_row_number = pop_first_unused(
-            candidates_by_exact_demo[target_demo_key]
+    # A korábbi preflight alapján csak 10-14 várható.
+    # Ha más is felmerül, külön ellenőrizzük.
+    if target_ages != {"10–14 éves"}:
+        raise ValueError(
+            "Váratlan iskolai fallback korcsoport: "
+            f"{target_ages}"
         )
 
-        if selected_row_number is not None:
-            method = "FALLBACK_SAME_DEMO"
+    print(
+        f"Fallback jelöltek gyűjtése "
+        f"{len(fallback_type_targets):,} célhoz..."
+    )
 
-        # 2. Same county × settlement_type × age_group, sex relaxed.
-        if selected_row_number is None:
-            selected_row_number = pop_first_unused(
-                candidates_by_county_type_age[
-                    (
-                        target_county,
-                        target_type,
-                        target_age_group,
-                    )
-                ]
+    rng = random.Random(RANDOM_SEED + 100)
+
+    # Minden jelölt pontosan egy poolban szerepel.
+    candidates = defaultdict(list)
+
+    total_read = 0
+    candidate_total = 0
+
+    with current_agents_csv.open(
+        "r", encoding="utf-8-sig", newline=""
+    ) as f:
+
+        reader = csv.DictReader(f)
+
+        for row_number, row in enumerate(reader, start=1):
+
+            if (
+                MAX_ROWS_TO_PROCESS is not None
+                and total_read >= MAX_ROWS_TO_PROCESS
+            ):
+                break
+
+            total_read += 1
+
+            if row_number in already_selected_rows:
+                continue
+
+            age = convert_count_to_integer(
+                row["exact_age"]
             )
 
-            if selected_row_number is not None:
-                method = "FALLBACK_SAME_COUNTY_TYPE_AGE"
+            if not 10 <= age <= 14:
+                continue
 
-        # 3. Same county × age_group.
-        if selected_row_number is None:
-            selected_row_number = pop_first_unused(
-                candidates_by_county_age[
-                    (
-                        target_county,
-                        target_age_group,
-                    )
-                ]
+            key = make_agent_demo_key(row)
+
+            candidates[key].append(row_number)
+            candidate_total += 1
+
+            if total_read % 1_000_000 == 0:
+                print(
+                    f"Fallback scan: {total_read:,}"
+                )
+
+    for key in candidates:
+        rng.shuffle(candidates[key])
+
+    print(
+        f"Elérhető, eddig nem kiválasztott "
+        f"10–14 éves ágensek: {candidate_total:,}"
+    )
+
+    if candidate_total < len(fallback_type_targets):
+        raise RuntimeError(
+            "Nincs elegendő szabad 10–14 éves ágens "
+            "az országos iskolai cél teljesítéséhez."
+        )
+
+    # A célokat egyszerűen a legjobb még elérhető
+    # demográfiai egyezés szerint teljesítjük.
+    fallback_selected_rows = {}
+    method_counts = Counter()
+
+    def priority(candidate_key, target_key):
+        cc, ct, cs, ca = candidate_key
+        tc, tt, ts, ta = target_key
+
+        if ca != ta:
+            return None
+
+        if cc == tc and ct == tt and cs == ts:
+            return 0, "FALLBACK_SAME_DEMO"
+
+        if cc == tc and cs == ts:
+            return 1, "FALLBACK_COUNTY_SEX"
+
+        if cc == tc and ct == tt:
+            return 2, "FALLBACK_COUNTY_TYPE"
+
+        if cc == tc:
+            return 3, "FALLBACK_COUNTY"
+
+        if cs == ts:
+            return 4, "FALLBACK_SAME_SEX_AGE"
+
+        return 5, "FALLBACK_SAME_AGE"
+
+    for target_index, target in enumerate(
+        fallback_type_targets, start=1
+    ):
+        target_key = target["target_demo_key"]
+
+        options = []
+
+        for candidate_key, available in candidates.items():
+            if not available:
+                continue
+
+            ranked = priority(candidate_key, target_key)
+
+            if ranked is not None:
+                rank, method = ranked
+                options.append(
+                    (rank, candidate_key, method)
+                )
+
+        if not options:
+            raise RuntimeError(
+                f"Nincs fallback jelölt: {target_key}"
             )
 
-            if selected_row_number is not None:
-                method = "FALLBACK_SAME_COUNTY_AGE"
+        # A prioritás elsődleges, a csoportok között
+        # determinisztikus sorrend dönt.
+        options.sort(
+            key=lambda x: (x[0], x[1])
+        )
 
-        # 4. Same age_group nationally.
-        if selected_row_number is None:
-            selected_row_number = pop_first_unused(
-                candidates_by_age[target_age_group]
+        _, selected_key, method = options[0]
+
+        selected_row = candidates[selected_key].pop()
+
+        if selected_row in already_selected_rows:
+            raise RuntimeError(
+                "Korábban kiválasztott ágens "
+                "ismételt felhasználása."
             )
 
-            if selected_row_number is not None:
-                method = "FALLBACK_SAME_AGE"
-
-        # 5. Any 6+ agent.
-        if selected_row_number is None:
-            selected_row_number = pop_first_unused(any_candidate_rows)
-
-            if selected_row_number is not None:
-                method = "FALLBACK_ANY_6PLUS"
-
-        if selected_row_number is None:
-            raise ValueError(
-                f"Nem találtam fallback school candidate-et ehhez: {fallback_target}"
+        if selected_row in fallback_selected_rows:
+            raise RuntimeError(
+                "Duplikált fallback ágens."
             )
 
-        fallback_selected_rows[selected_row_number] = {
-            "target_demo_key": target_demo_key,
-            "schooling_type": schooling_type,
+        fallback_selected_rows[selected_row] = {
+            "target_demo_key": target_key,
+            "schooling_type": target["schooling_type"],
             "fallback_method": method,
         }
 
-        used_rows.add(selected_row_number)
+        method_counts[method] += 1
 
-        print(
-            f"School fallback kijelölés {fallback_index}/{len(fallback_type_targets)}: "
-            f"row={selected_row_number}, target={target_demo_key}, "
-            f"type={schooling_type}, method={method}"
-        )
+        if (
+            target_index % 100 == 0
+            or target_index == len(fallback_type_targets)
+        ):
+            print(
+                f"Fallback: {target_index:,}/"
+                f"{len(fallback_type_targets):,}"
+            )
+
+    print("\nFallback módszerek:")
+
+    for method, count in sorted(method_counts.items()):
+        print(f"  {method}: {count:,}")
+
+    print(
+        "Összes fallback:",
+        f"{len(fallback_selected_rows):,}"
+    )
 
     return {
         "fallback_selected_rows": fallback_selected_rows,
-        "fallback_assigned_count": len(fallback_selected_rows),
+        "fallback_assigned_count": len(
+            fallback_selected_rows
+        ),
+        "fallback_methods": dict(method_counts),
     }
 
 
@@ -756,6 +824,22 @@ def write_agents_with_school_attendance(
                 break
 
             employment_status = normalize_text(row.get("employment_layer_status", ""))
+
+            # 21-es script kiváltása: NA -> NAPP kizárólag
+            # a két nem alkalmazható munkahelyi mezőben.
+
+            for column in ("workplace_assignment_type", "workplace_country"):
+                value = normalize_text(row.get(column, ""))
+
+                if value.casefold() == "na":
+                    if employment_status != "NOT_EMP":
+                        raise ValueError(
+                            f"Váratlan NA foglalkoztatott ágensnél: "
+                            f"row={row_number}, status={employment_status}, "
+                            f"column={column}"
+                        )
+
+                    row[column] = "NAPP"
 
             if row_number in all_school_rows:
                 row["school_attendance_status"] = SCHOOL_STATUS_ATTENDS
@@ -1084,6 +1168,82 @@ def run_school_attendance_assignment() -> None:
         current_agents_csv=CURRENT_AGENTS_CSV,
         demo_target_lookup=target_lookups["demo_target_lookup"],
     )
+
+    # ============================================================
+    # PREFLIGHT: ISKOLAI TARGETEK TELJESÍTHETŐSÉGE
+    # ============================================================
+
+    print("\nIskolai célcellák előzetes ellenőrzése...")
+
+    preflight_plan = create_assignment_plan(
+        school_long=school_long,
+        exact_selection_result=exact_selection_result,
+    )
+
+    preflight_plan.to_csv(
+        SCHOOL_ASSIGNMENT_PLAN_CSV,
+        index=False,
+        encoding="utf-8-sig",
+    )
+
+    total_target = int(
+        school_long["school_attendance_target_count"].sum()
+    )
+
+    total_exact = sum(
+        exact_selection_result[
+            "exact_assigned_count_by_demo_key"
+        ].values()
+    )
+
+    total_shortfall = sum(
+        exact_selection_result[
+            "fallback_needed_by_demo_key"
+        ].values()
+    )
+
+    affected_cells = sum(
+        1
+        for value in exact_selection_result[
+            "fallback_needed_by_demo_key"
+        ].values()
+        if value > 0
+    )
+
+    print("\n" + "=" * 65)
+    print("SCHOOL ASSIGNMENT PREFLIGHT")
+    print("=" * 65)
+
+    print(f"Total school target: {total_target:,}")
+    print(f"Exact assignments possible: {total_exact:,}")
+    print(f"Missing assignments: {total_shortfall:,}")
+    print(f"Affected demographic cells: {affected_cells:,}")
+
+    print(
+        "Exact coverage: "
+        f"{100 * total_exact / max(total_target, 1):.4f}%"
+    )
+
+    print(
+        "Preflight report:",
+        SCHOOL_ASSIGNMENT_PLAN_CSV
+    )
+
+    if total_shortfall > 0:
+        print(
+            "\nKorlátozott iskolai fallback szükséges."
+        )
+        print(
+            f"Hiányzó hozzárendelések: "
+            f"{total_shortfall:,}"
+        )
+        print(
+            "Csak azonos korcsoporton belüli "
+            "fallback engedélyezett."
+        )
+
+    print("\nMinden iskolai célcella teljesíthető.")
+    print("Folytatás a 116-os ágenslista generálásával.")
 
     print("Schooling type queue-k építése...")
     type_queue_result = build_schooling_type_queues(

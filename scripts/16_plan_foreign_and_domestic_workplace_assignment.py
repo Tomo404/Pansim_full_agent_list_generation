@@ -11,11 +11,12 @@ import pandas as pd
 # ============================================================
 
 CURRENT_AGENTS_CSV = Path(
-    "../outputs/agent_attribute_generation/64_agents_with_activity_education_activity_calibrated.csv"
+    "../outputs/agent_attribute_generation/"
+    "64_agents_hierarchical_workplace_ready.csv"
 )
 
 PREVIOUS_WORKER_WORKPLACE_CSV = Path(
-    "../data/raw_reference/agents_with_workplaces.csv"
+    "../data/raw_reference/agents_with_workplaces_v33.csv"
 )
 
 FOREIGN_EMPLOYED_HIER_XLSX = Path(

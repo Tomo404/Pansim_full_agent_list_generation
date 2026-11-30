@@ -13,7 +13,8 @@ import pandas as pd
 # ============================================================
 
 CURRENT_AGENTS_CSV = Path(
-    "../outputs/agent_attribute_generation/64_agents_with_activity_education_activity_calibrated.csv"
+    "../outputs/agent_attribute_generation/"
+    "64_agents_hierarchical_workplace_ready.csv"
 )
 
 FOREIGN_EMPLOYED_HIER_LONG_CSV = Path(
